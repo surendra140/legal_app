@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: legal-app-deployment
+  labels:
+    app: legal-app
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: legal-app
+  template:
+    metadata:
+      labels:
+        app: legal-app
+    spec:
+      containers:
+        - name: rails-app
+          image: myrepo/legal-app:latest # Updated by CI/CD pipeline
+          ports:
+            - containerPort: 3000
+          env:
+            - name: RAILS_ENV
+              value: "production"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: db-secrets
+                  key: url
+          # Health checks to ensure the app is actually ready to serve legal docs
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 10

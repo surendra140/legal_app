@@ -1,0 +1,74 @@
+# CI/CD workflow for the LegalApp repository
+# - Runs tests on push/PRs, and deploys only for pushes to `production` branch.
+# - Notes are inline to help future readers understand each section.
+
+name: LegalApp CI/CD
+
+on:
+  push:
+    branches: [ main, production ]  # run CI on pushes to main and production
+  pull_request:
+    branches: [ main ]              # run CI for PRs targeting main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          # Use a GitHub secret for the CI Postgres password instead of hardcoding.
+          # Make sure to add `CI_POSTGRES_PASSWORD` in the repository secrets.
+          POSTGRES_PASSWORD: ${{ secrets.CI_POSTGRES_PASSWORD }}
+        ports: ["5432:5432"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+      - name: Security Scan (Brakeman)
+        run: bundle exec brakeman
+      - name: Run Tests
+        # Point the app to the Postgres service started above. Use the secret in the URL.
+        env:
+          DATABASE_URL: postgres://postgres:${{ secrets.CI_POSTGRES_PASSWORD }}@localhost:5432/test_db
+          RAILS_ENV: test
+        run: |
+          bundle exec rails db:prepare
+          bundle exec rspec
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/production'  # only deploy on pushes to production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USER }}
+          password: ${{ secrets.DOCKER_PASS }}
+
+      - name: Build and Push
+        uses: docker/build-push-action@v5
+        with:
+          push: true
+          tags: myrepo/legal-app:${{ github.sha }}
+
+      - name: Set K8s Context
+        # Requires a kubeconfig stored as a secret (e.g. repo secret `KUBECONFIG`).
+        uses: azure/k8s-set-context@v3
+        with:
+          kubeconfig: ${{ secrets.KUBECONFIG }}
+
+      - name: Apply k8s manifests (ensure manifests exist before updating images)
+        run: |
+          kubectl apply -f k8s/
+
+      - name: Update image and wait for rollout
+        # Update the Deployment's container image to the just-pushed image and wait for rollout.
+        run: |
+          # `--record` records the command in the rollout history (optional, helpful for kubectl rollout history)
+          kubectl set image deployment/legal-app-deploy legal-app=myrepo/legal-app:${{ github.sha }} --record
+          kubectl rollout status deployment/legal-app-deploy
